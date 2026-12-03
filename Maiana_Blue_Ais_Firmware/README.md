@@ -4,8 +4,8 @@ This directory is the **PlatformIO** build (VS Code + PlatformIO, `platformio.in
 
 Upstream concept and license remain those of the **MAIANA** project (GPL v3, Peter Antypas).
 
-- **Firmware version:** `FW_REV` **4.6.2** (`Inc/config.h`), reported in `$PAISYS`.
-- **MCU:** STM32L432KB (bootloader layout, application at `0x08004800`).
+- **Firmware version:** `FW_REV` **4.6.5** (`Inc/config.h`), reported in `$PAISYS`.
+- **MCU:** STM32L432KB, 128 KB flash (bootloader layout, application at `0x08004800`, max 110 KB = 112640 B, enforced by `STM32L4xx_FLASH-Bootloader.ld`).
 - **Radios:** 2 × Si4463 (U1 = transceiver on channel A, U2 = receiver on channel B), sharing `SPI1`.
 - **GNSS:** Quectel LC76G on `USART2`.
 - **Non-volatile storage:** ST **M95040** 512-byte **SPI** EEPROM on `SPI1` (no I2C anywhere on this board).
@@ -55,8 +55,10 @@ The raw image is produced under **`.pio/build/L432-NewBreakouts-Bootloader/firmw
 
 After each successful `pio run`, **`scripts/pio_post_copy_firmware.py`** copies `firmware.bin` into **`Binaries/`** as:
 
-- `maiana_l432kb_hw12_1_fw4_6_1_boot0x4800.bin` — application only (starts at `0x08004800`);
-- `maiana_l432kb_hw12_1_fw4_6_1_boot0x4800_combined.bin` — **bootloader + metadata + application** in one image starting at `0x08000000`: `bootloader/maiana-bootloader-l432.bin`, `0xFF` padding, a 16-byte metadata record at `0x4000` (magic `0xABADBABE`, application size, CRC32, flags) and the application at `0x4800`.
+- `maiana_l432kb_hw12_1_fw4_6_5_boot0x4800.bin` — application only (starts at `0x08004800`);
+- `maiana_l432kb_hw12_1_fw4_6_5_boot0x4800_combined.bin` — **bootloader + metadata + application** in one image starting at `0x08000000`: `bootloader/maiana-bootloader-l432.bin`, `0xFF` padding, a 16-byte metadata record at `0x4000` (magic `0xABADBABE`, application size, CRC32, flags) and the application at `0x4800`.
+
+Previous release images (`fw4_6_0` … `fw4_6_4`) are kept in this folder alongside the current build.
 
 Name tokens: **MCU** (`board_build.mcu`), **hardware revision** from the `-DBOARD_REV=` build flag (`121` → `hw12_1`; `hwUnknown` plus a warning if the flag is missing), **`FW_REV`** from `Inc/config.h` (dots → underscores), and **layout** (`VECT_TAB_OFFSET` → `boot0x4800`, otherwise `fullflash`). `Inc/bsp/bsp.hpp` uses the same `BOARD_REV` (default `121`).
 
@@ -74,7 +76,7 @@ PIO_SKIP_COMBINED=1     pio run -e L432-NewBreakouts-Bootloader   # skip only th
 - **Full image over SWD:** program `..._combined.bin` at `0x08000000` (it already contains the bootloader and the metadata record at `0x4000`).
 - **`dfu` command:** the application sets `DFU_FLAG_MAGIC` and reboots; early in `main()` it then jumps to the STM32 **ROM bootloader** (system memory, `0x1FFF0000`).
   - `Python/stm32-bootloader-py3.py <port> <image>` talks to the ROM bootloader and writes from `FLASH_BASE` = `0x08000000`, so use it with the **combined** image (details in `Python/README.md`; disconnect your serial terminal first).
-- **`Python/fwupdate-py3.py <port> <imagefile>`** talks to the **MAIANA bootloader** (waits for the `MAIANA bootloader` banner, then `load <size> <crc32>` → `READY`) and sends the **application** image (`maiana_l432kb_hw12_1_fw4_6_1_boot0x4800.bin`).
+- **`Python/fwupdate-py3.py <port> <imagefile>`** talks to the **MAIANA bootloader** (waits for the `MAIANA bootloader` banner, then `load <size> <crc32>` → `READY`) and sends the **application** image (`maiana_l432kb_hw12_1_fw4_6_5_boot0x4800.bin`).
 
 ---
 
@@ -107,7 +109,7 @@ Commands are case-sensitive, one per line (CR ignored, LF ends the line). `help`
 Line and matching rules (4.6.2):
 
 - Commands that transmit, reset or write configuration must be the **whole line** (surrounding blanks are ignored): `dfu`, `reboot`, `cli`, `factory reset`, `erase station`, `hourlyreboot on|off`, `gps on|off`, `heading off`, `tx on|off`, `tx test`, `stoptx`, `msg24`. Anything else (e.g. `reboot now`, or an echoed `help` line) is ignored.
-- Commands with arguments (`station`, `xotrim`, `pa_level`, `heading`, `otp`, `gnss`) must start the line and their arguments are validated; invalid input is rejected and nothing is written.
+- Commands with arguments (`station`, `xotrim`, `pa_level`, `heading`, `otp`, `gnss`, `rxtest`) must start the line and their arguments are validated; invalid input is rejected and nothing is written.
 - Up to 4 junk bytes in front of a **read-only/idempotent** command (`help`, the `…?` queries, `heading <deg>`, `heading off`) are skipped (TX interference on the RX line). Other commands are never searched for inside a line.
 - `$` or `!` anywhere in a line restarts it (NMEA resync), so a cut heading sentence followed by a full one is still accepted. Exceptions: inside a `station ` line, where name and callsign may contain `$` and `!` (AIS 6-bit charset), and inside a `gnss ` line, whose argument is a `$...` sentence.
 - Lines starting with `!` (e.g. our own `!AIVDM` echoed back by a multiplexer) are ignored; lines starting with `$` are only parsed as heading input (`$--HDT`, `$--HDG`, `$PAIHDG`, checksum required).
@@ -134,11 +136,14 @@ Line and matching rules (4.6.2):
 | `xotrim?` | Report XO trim | `$PAIXOTR,<n>` |
 | `pa_level <0-127>` | Save and apply Si4463 `PA_PWR_LVL` | `OK, saved and applied.` / `OK, saved, applying after current TX.` / `ERROR: EEPROM write failed` / `Invalid level (0-127)` |
 | `pa_level?` | Report PA level | `$PAITXC,<level>,<stored 0/1>` |
+| `rxtest <freq_hz> [seconds] [rx\|tx]` | Bench RX test (4.6.4): tune U2 (`rx`, default) or U1 (`tx`, receive only) and report RSSI. Never transmits; blocks all TX while running. Default 60 s, max 600 s. See *Changes in 4.6.4* | `$PARXI,ON,...` then `$PARXT,...` every 250 ms; or `ERROR: ...` |
+| `rxtest sweep <start_hz> <stop_hz> <step_hz> <dwell_ms> [rx\|tx]` | Stepped RSSI sweep | one `$PARXS,...` per step, then `$PARXI,OFF,DONE` |
+| `rxtest stop` / `rxtest?` | End the test (restores AIS RX) / status | `$PARXI,OFF,STOP` / `$PARXI,IDLE` or `$PARXI,ACTIVE,...` |
 | `otp?` / `otp <hwrev> [serial]` | One-time-programmable data | `$PAIOTP,<serial>,<hwrev>,<BSP_HW_REV>` or `ERROR: invalid otp (...)` |
 | `reboot` / `cli` / `dfu` | Reboot / reboot into CLI mode / bootloader | — |
 | `nmea?` | NMEA path diagnostics (only with `NMEA_DIAG=1`) | `$PAINMEA,...` |
 
-Unsolicited sentences: `$PAIEEP` (boot), `$PAITXCFG` (boot), `$PAITX,<A/B>,<msg>` after each transmission, `$PAISCHTX,<msg>,<code>` (scheduling: 0 = OK, 1 = alloc error, 2 = queue full, 3 = packet too old), `$PAINF,<A/B>,0x..` (noise floor), `$PAIERR,RFIC,<id>` (radio init error), `$PAIERR,TXWDT,<count>,<0|1>` (TX watchdog fired: 0 = transmitter recovered to RX, 1 = transmitter shut down, board reboots ~0.5 s later).
+Unsolicited sentences: `$PAIEEP` (boot), `$PAITXCFG` (boot), `$PAITX,<A/B>,<msg>` after each transmission, `$PAISCHTX,<msg>,<code>` (scheduling: 0 = OK, 1 = alloc error, 2 = queue full, 3 = packet too old), `$PAINF,<A/B>,0x..` (noise floor), `$PAIERR,RFIC,<id>` (radio init error), `$PAIERR,TXWDT,<count>,<0|1>` (TX watchdog fired: 0 = transmitter recovered to RX, 1 = transmitter shut down, board reboots ~0.5 s later), `$PARXI` / `$PARXT` / `$PARXS` during `rxtest` (4.6.4).
 
 ### PA level details
 
@@ -161,6 +166,41 @@ Allowed (anything else is refused):
 Settings not saved with `PAIR513` / `PQTMSAVEPAR` are lost on `gps off` / `gps on` (power cycle). `gnss $PAIR514` restores the module defaults.
 
 ---
+
+## Changes in 4.6.5
+
+Fix for boards that stayed without GPS and radios after a soft reboot (hourly reboot, `reboot`, watchdog): `$PAIERR,RFIC,2` at boot, then nothing until `gps on`. No change to AIS RX/TX behaviour, CLI commands, pa_level, xotrim or station data; `rxtest` untouched.
+
+- **`bsp_rf_safe_shutdown()` also shuts down U2** (SDN2 high, as U1), so both Si4463 start from a cold state after `reboot` / `dfu`.
+- **Every boot does a full power-on reset of each RF IC** (`RFIC::RFIC()` always calls `powerOnReset()`; the old "is it already initialized?" shortcut is gone). SDN high time 5-6 ms (was 1-2 ms).
+- **Bounded retry**: `RadioManager::init()` retries a chip that gave no POR or no CTS up to `RFIC_INIT_ATTEMPTS` (3) times, each with a fresh `RFIC::recover()` power-on reset; the IWDG is fed between steps. `$PAIERR,RFIC,<n>` is reported only if all attempts fail.
+- **GNSS is enabled even if the radios failed** (not in CLI boot mode). If the radios still failed after the retries, `RadioManager::scheduleBootRecovery()` reboots the board once after `RFIC_BOOT_RECOVERY_MS` (60 s); CLI and GNSS work meanwhile. CLI boot mode (`cli`) never reboots by itself.
+- `FW_REV` 4.6.5. Binaries: `maiana_l432kb_hw12_1_fw4_6_5_boot0x4800.bin` (104280 B, CRC32 363A9006) and `..._combined.bin` (122712 B, CRC32 ECB83500).
+
+## Changes in 4.6.4
+
+Bench RX test command `rxtest` (measure the RX path with a CW source, e.g. a NanoVNA, through an attenuator). It never transmits. No change to normal AIS RX/TX behaviour, pa_level, xotrim or station data.
+
+- `rxtest <freq_hz> [seconds] [rx|tx]` tunes U2 (`rx`, default) or U1 (`tx`, used as a receiver only) to any frequency in 136-180 MHz (Si4463 outdiv-24 band, data sheet 142-175 MHz; the PLL may not lock at the very ends) by rewriting FREQ_CONTROL_INTE/FRAC and START_RX on EZ channel 0. Default timeout 60 s, max 600 s. Sending it again with the same chip retunes, resets the statistics and restarts the timeout (`$PARXI,TUNE,...`), so a PC can step point by point.
+- RSSI is sampled every 2 ms (GET_MODEM_STATUS CURR_RSSI) and reported every 250 ms: `$PARXT,<freq_hz>,<rssi_raw>,<rssi_dbm>,<avg_dbm>,<n>,<min_dbm>,<max_dbm>,<rx|tx>` (avg/min/max/n since the last retune). dBm = raw/2 - MODEM_RSSI_COMP - 70 (Si4463 data sheet, COMP read from the chip = 0x40, uncalibrated).
+- `rxtest sweep <start_hz> <stop_hz> <step_hz> <dwell_ms> [rx|tx]` steps through the range (5 ms settle + dwell, 1 ms sampling) and prints one `$PARXS,<idx>,<freq_hz>,<min_raw>,<avg_raw>,<max_raw>,<min_dbm>,<avg_dbm>,<max_dbm>,<n>` per step, then `$PARXI,OFF,DONE`. Max 4001 points / 600 s.
+- `rxtest stop` ends the test, `rxtest?` reports `$PARXI,IDLE` or `$PARXI,ACTIVE,<chip>,<POINT|SWEEP>,<freq_hz>,<remaining_s>`. Start/stop: `$PARXI,ON,...` and `$PARXI,OFF,<STOP|TIMEOUT|DONE|ERR>`.
+- While it runs every TX path is blocked (`gTXInhibit`): an assigned TX packet is dropped at start, queued and new packets (scheduled AIS, `msg24`) are discarded, `tx test` / `msg24` answer `ERROR: rxtest running, TX blocked`, `Transceiver::startTransmitting()` and `transmitCW()` refuse. The chip under test is detached from the bit-clock and slot interrupts (normal AIS RX on it is suspended; the other chip keeps receiving). The hourly reboot waits. The main loop keeps feeding the IWDG.
+- On stop / timeout / end of sweep the saved FREQ_CONTROL bytes, the AIS channel and any pending channel switch are restored and normal RX resumes.
+- `FW_REV` 4.6.4. Binaries: `maiana_l432kb_hw12_1_fw4_6_4_boot0x4800.bin` (104136 B, CRC32 6F281071) and `..._combined.bin` (122568 B, CRC32 47BA90F8).
+
+## Changes in 4.6.3
+
+Robustness release for the boot hang seen only with 4.6.2 (RF switch control stuck at 0 V, board not detected by the gateway). No change to AIS RX/TX behaviour, CLI commands, pa_level, xotrim or station data.
+
+- **Flash size back inside the 128 KB of the STM32L432KB.** 4.6.0-4.6.2 linked up to 0x080270A0 (4.6.2: .text tail, `.init_array` and the `.data` initializers in pages 64-78, which ST does not guarantee on the KB part; a flash ECC double error there raises an NMI at boot). The libstdc++ exception runtime and the `__cxa_demangle` demangler (~33 KB, only reachable through `std::__throw_*` / `std::terminate`) are no longer linked: new `Src/cxx_stubs.cpp` defines `std::__throw_*`, `__cxa_pure_virtual`, the terminate handler, `abort`, a non-throwing `operator new/delete` and the (unreachable) personality hooks used by the prebuilt `std::string`; all of them end in `Error_Handler()` (reset). `std::string` / `std::vector` code is unchanged.
+- **Linker limits fixed**: `STM32L4xx_FLASH-Bootloader.ld` FLASH = 110K at 0x08004800 (was 230K), `STM32L4xx_FLASH.ld` FLASH = 128K (was 256K), `board_upload.maximum_size = 112640`. An oversized image now fails the build.
+- **Radio SPI CTS wait is bounded** (`RFIC::sendCmd()` / `sendCmdNoWait()`, `RFIC_CTS_MAX_POLLS`). A CTS timeout marks the IC as failed (further commands return at once). At boot it is reported as `$PAIERR,RFIC,1|2` and the radios are not started (the main loop, `$PAISYS` and the CLI keep running); while running it is reported and the board reboots after 500 ms (before: endless loop, then IWDG).
+- **IWDG starts at the beginning of `mainLoop()`**, before radio/GNSS bring-up, and is refreshed between the slow init steps (it used to start only after `RadioManager::start()`).
+- **`Error_Handler()` and the fault handlers** (NMI, HardFault, MemManage, BusFault, UsageFault): `BKPT` only when a debugger is attached (`DHCSR.C_DEBUGEN`), otherwise `NVIC_SystemReset()` (before: `BKPT` without debugger = CPU lockup).
+- **`RadioManager::setXOTrimValue()`** runs with interrupts masked (`PrimaskGuard`), like `stopTX()` / PA level changes, so the bit-clock ISRs cannot interleave on SPI1.
+- **GNSS echo buffer**: a sentence is queued only if it fits completely (including `\n`), otherwise dropped as a whole; stale data without a line end is discarded instead of blocking the echo.
+- `FW_REV` 4.6.3. Binaries: `maiana_l432kb_hw12_1_fw4_6_3_boot0x4800.bin` (99856 B, CRC32 D1FB52BA, ends at 0x0801CE10, 12784 B below 128 KB) and `..._combined.bin` (118288 B, CRC32 AF5A9DAC).
 
 ## Changes in 4.6.2
 
@@ -187,7 +227,7 @@ Settings not saved with `PAIR513` / `PQTMSAVEPAR` are lost on `gps off` / `gps o
 - GPIO3 comments corrected (0x20 = TX_STATE, 0x21 = RX_STATE); no behaviour change.
 - Bench-only commands `tx test wdt` / `tx test wdt hard` (force the watchdog after 100 ms, optionally simulating an unresponsive transmitter) exist only when built with `TX_WDT_TEST_CMD=1` (`Inc/config.h`, default **0**; not in release bins).
 - Bounded CTS polling (`RFIC::pollCTS`, `TX_ABORT_CTS_POLLS`) on the TX abort / recovery paths, so an unresponsive Si4463 cannot hang the firmware.
-- Binaries: `maiana_l432kb_hw12_1_fw4_6_1_boot0x4800.bin` (137104 B, CRC32 2F35E9C5) and `..._combined.bin` (CRC32 76007D6B).
+- Binaries: `maiana_l432kb_hw12_1_fw4_6_1_boot0x4800.bin` (137104 B, CRC32 2F35E9C5) and `..._combined.bin` (155536 B, CRC32 76007D6B).
 - Not changed: no MCU-temperature TX inhibit (no ADC driver in tree), no PWM bias ramp.
 
 ## Notable changes in 4.6.0
@@ -197,6 +237,7 @@ Settings not saved with `PAIR513` / `PQTMSAVEPAR` are lost on `gps off` / `gps o
 - **AIS TX Gaussian filter fix**: the BT = 0.4 TX shaping coefficients are now written to the Si4463 **MODEM** group (`MODEM_TX_FILTER_COEFF_8..0`, properties `0x200F–0x2017`). Earlier firmware wrote them to the PA group (`0x22`), which has no such properties, so the chip kept its default BT = 0.5 filter. Verify the TX spectrum after updating.
 - **`xotrim <n>`** now answers with `$PAIXOTR,<n>`.
 - **Hardware-tagged binary names** (`hw12_1`).
+- Binaries: `maiana_l432kb_hw12_1_fw4_6_0_boot0x4800.bin` (134904 B, CRC32 9F28A758) and `..._combined.bin` (153336 B, CRC32 3F4D9472).
 
 ### Other behaviour inherited from earlier PlatformIO versions
 

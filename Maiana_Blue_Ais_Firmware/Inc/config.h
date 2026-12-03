@@ -25,7 +25,7 @@
 #include "TXPowerSettings.h"
 
 
-#define FW_REV                        "4.6.2"
+#define FW_REV                        "4.6.5"
 
 // Message 18 true heading is dropped (511) when the last sample is older than this.
 #define HEADING_MAX_AGE_MS            10000
@@ -116,6 +116,25 @@
 // `tx test` sends 1 s of carrier; allow one every TX_TEST_MIN_INTERVAL_MS
 // (10 s -> at most 10% duty on Q1 / IC1).
 #define TX_TEST_MIN_INTERVAL_MS    10000
+
+/*
+ * Bench RX test (`rxtest`, 4.6.4). Tunes one Si4463 (U2 by default, or U1 used
+ * as a receiver only) to an arbitrary frequency and reports RSSI. All TX is
+ * blocked while it runs. The synthesizer band of the AIS config (outdiv 24)
+ * is specified for 142-175 MHz; the limits below allow a little margin, the
+ * PLL may not lock at the very ends.
+ */
+#define RXTEST_XO_HZ               30000000UL
+#define RXTEST_MIN_HZ             136000000UL
+#define RXTEST_MAX_HZ             180000000UL
+#define RXTEST_DEFAULT_S                  60
+#define RXTEST_MAX_S                     600
+#define RXTEST_REPORT_MS                 250    // $PARXT period (point mode)
+#define RXTEST_SAMPLE_MS                   2    // RSSI sample period (point mode)
+#define RXTEST_SETTLE_MS                   5    // discard after each retune
+#define RXTEST_MIN_DWELL_MS               10
+#define RXTEST_MAX_DWELL_MS             5000
+#define RXTEST_MAX_POINTS               4001
 
 /*
  * Si4463 digital PA ramp-up (PA_MODE.DIG_PWR_SEQ = 1). PA_DIG_PWR_SEQ_CONFIG

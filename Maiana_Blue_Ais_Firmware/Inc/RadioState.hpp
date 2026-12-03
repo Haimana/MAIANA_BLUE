@@ -30,4 +30,8 @@ typedef enum {
 // By default, we are in receiving mode
 extern volatile RadioState gRadioState;
 
+// 4.6.4: set while `rxtest` runs. Every TX path checks it (scheduled AIS,
+// tx test, msg24, CW) and drops the packet instead of transmitting.
+extern volatile bool gTXInhibit;
+
 #endif /* RADIOSTATE_HPP_ */

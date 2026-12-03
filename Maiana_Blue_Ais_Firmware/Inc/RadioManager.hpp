@@ -43,6 +43,7 @@ public:
 
   void scheduleTransmission(TXPacket *p);
   bool initialized();
+  void scheduleBootRecovery();   // radios failed at boot: reboot after RFIC_BOOT_RECOVERY_MS (4.6.5)
 
   void sendTestPacketNow(TXPacket *p);
   void sendTestPacketNow(TXPacket *p, uint32_t wdtMs, bool simulateUnresponsive);
@@ -52,6 +53,7 @@ public:
   void processEvent(const Event &e);
   void transmitCW(VHFChannel channel);
   void stopTX();
+  void flushTXQueue();
 
   VHFChannel alternateChannel(VHFChannel channel);
 
@@ -86,6 +88,12 @@ private:
   volatile bool     mTXWdtShutdown = false;
   uint32_t          mRebootAt = 0;
   void serviceTXWatchdog();
+
+  // RF IC CTS-timeout recovery (4.6.3)
+  bool              mRFICFailReported = false;
+  uint32_t          mBootRecoveryAt = 0;
+  bool              mRebootPending = false;
+  void serviceRFICHealth();
 
   CircularQueue<TXPacket*>  mTXQueue;
 };

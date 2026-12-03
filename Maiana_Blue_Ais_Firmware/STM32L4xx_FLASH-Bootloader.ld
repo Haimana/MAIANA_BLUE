@@ -62,7 +62,10 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 39K
-FLASH (rx)      : ORIGIN = 0x8004800, LENGTH = 230K
+/* STM32L432KB: 128 KB flash (0x08000000-0x0801FFFF, pages 0-63). Bootloader +
+   metadata take 0x08000000-0x080047FF, so the application gets 128K - 18K = 110K.
+   Pages above 128 KB are not guaranteed (untested) on the KB part: never link there. */
+FLASH (rx)      : ORIGIN = 0x8004800, LENGTH = 110K
 }
 
 /* Define output sections */

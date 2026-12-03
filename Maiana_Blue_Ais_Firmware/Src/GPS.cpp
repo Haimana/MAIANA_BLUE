@@ -67,8 +67,27 @@ static void echoPush(char c)
   sEchoHead = next;
 }
 
+static uint16_t echoFree()
+{
+  return (uint16_t)((sEchoTail + GPS_ECHO_BUF_SIZE - sEchoHead - 1) % GPS_ECHO_BUF_SIZE);
+}
+
+/*
+ * 4.6.3: whole lines only. A line that does not fit completely (including
+ * its '\n') is dropped as a unit; a truncated line without '\n' used to stay
+ * in the buffer and block drainEcho() (echoPeekLineLen() == 0) for good.
+ */
 static void echoPushLine(const char *line, uint8_t len)
 {
+  if ( len == 0 )
+    return;
+  if ( len > echoFree() )
+    {
+#if NMEA_DIAG
+      sEchoOverflow++;
+#endif
+      return;
+    }
   for ( uint8_t i = 0; i < len; ++i )
     echoPush(line[i]);
 }
@@ -489,7 +508,16 @@ void GPS::drainEcho()
         {
           const uint16_t len = echoPeekLineLen();
           if ( len == 0 )
-            return;
+            {
+              // Data but no complete line while not mid-line: cannot happen
+              // with whole-line pushes, so it is stale/corrupt. Drop it rather
+              // than blocking the NMEA echo forever.
+              sEchoTail = sEchoHead;
+#if NMEA_DIAG
+              sEchoOverflow++;
+#endif
+              return;
+            }
 
           if ( !bsp_uart1_can_write() )
             return;

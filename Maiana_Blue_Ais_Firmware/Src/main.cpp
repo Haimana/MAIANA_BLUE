@@ -52,6 +52,13 @@ void mainLoop()
 {
   bool cliBootMode = *(uint32_t*)BOOTMODE_ADDRESS == CLI_FLAG_MAGIC;
 
+#if ENABLE_WDT
+  // 4.6.3: start the IWDG (~2 s) before any radio/GNSS bring-up, so a stall
+  // there (radio SPI, fault) ends in a reset instead of a dead board with the
+  // RF switch control left low. Refreshed between the slow init steps below.
+  bsp_start_wdt();
+#endif
+
   EventPool &pool = EventPool::instance();
   pool.init();
   EventQueue &queue = EventQueue::instance();
@@ -64,16 +71,21 @@ void mainLoop()
   GPS::instance().init();
   TXPacketPool::instance().init();
   TXScheduler::instance().init();
-  RadioManager::instance().init();
+  bsp_refresh_wdt();
+  RadioManager::instance().init();      // refreshes the IWDG internally
   LEDManager::instance().init();
+  bsp_refresh_wdt();
 
   if ( !cliBootMode )
     {
+      // 4.6.5: GNSS comes up even if a radio failed at boot (before: dead
+      // board without GPS until `gps on`); RadioManager recovers by reboot.
+      GPS::instance().enable();         // 300 ms GNSS power cycle
+      bsp_refresh_wdt();
       if ( RadioManager::instance().initialized() )
-        {
-          GPS::instance().enable();
-          RadioManager::instance().start();
-        }
+        RadioManager::instance().start();
+      else
+        RadioManager::instance().scheduleBootRecovery();
     }
   else
     {
@@ -83,7 +95,7 @@ void mainLoop()
   *(uint32_t*)BOOTMODE_ADDRESS = 0;
 
 #if ENABLE_WDT
-  bsp_start_wdt();
+  bsp_refresh_wdt();
 #endif
   while (1)
     {

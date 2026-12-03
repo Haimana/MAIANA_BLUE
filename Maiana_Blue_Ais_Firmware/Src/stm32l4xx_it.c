@@ -134,10 +134,11 @@ of this function. */
 
   /* When the following line is hit, the variables contain the register values. */
   //for( ;; );
-  asm("BKPT 0");
+  Error_Handler(hardfault);   /* BKPT if a debugger is attached, else reset */
 }
 
-__attribute__( ( naked ) ) void HardFault_Handler(void)
+/* Not naked: it only calls Error_Handler() (BKPT under debugger, else reset). */
+void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
   /*

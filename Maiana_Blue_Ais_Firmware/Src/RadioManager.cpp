@@ -27,6 +27,7 @@
 #include "CircularQueue.hpp"
 #include "EventQueue.hpp"
 #include "Utils.hpp"
+#include "RXTest.hpp"
 #include <stdio.h>
 
 void rxClockCB();
@@ -56,6 +57,34 @@ bool RadioManager::initialized()
   return !mInitializing;
 }
 
+/**
+ * Bring one RF IC up: configure it, and if it does not answer (no POR, or no
+ * CTS during configuration) give it a fresh power-on reset and configure it
+ * again, up to RFIC_INIT_ATTEMPTS times in total (4.6.5). A single missed
+ * POR/CTS after a soft reboot no longer leaves the board without radios and GNSS.
+ * Each step is shorter than the ~2 s IWDG period; the IWDG is fed in between.
+ */
+static bool bringUpIC(Receiver *ic)
+{
+  for ( int attempt = 0; attempt < RFIC_INIT_ATTEMPTS; ++attempt )
+    {
+      if ( attempt > 0 )
+        {
+          bsp_refresh_wdt();
+          HAL_Delay(20);
+          ic->recover();
+        }
+      bsp_refresh_wdt();
+      if ( ic->isResponsive() )
+        {
+          ic->init();
+          if ( !ic->ctsFailed() )
+            return true;
+        }
+    }
+  return false;
+}
+
 void RadioManager::init()
 {
   NoiseFloorDetector::instance();
@@ -63,35 +92,41 @@ void RadioManager::init()
       CS1_PORT, CS1_PIN,
       TRX_IC_DATA_PORT, TRX_IC_DATA_PIN,
       TRX_IC_CLK_PORT, TRX_IC_CLK_PIN, 0);
+  bool ok1 = bringUpIC(mTransceiverIC);
+  if ( !ok1 )
+    reportError(1);     // still no POR / CTS after all attempts
 
-  if ( mTransceiverIC->isResponsive() )
-    {
-      mTransceiverIC->init();
-    }
-  else
-    {
-      reportError(1);
-    }
+  bsp_refresh_wdt();
 
   mReceiverIC = new Receiver(SDN2_PORT, SDN2_PIN,
       CS2_PORT, CS2_PIN,
       RX_IC_DATA_PORT, RX_IC_DATA_PIN,
       RX_IC_CLK_PORT, RX_IC_CLK_PIN, 1);
-  if ( mReceiverIC->isResponsive() )
-    {
-      mReceiverIC->init();
-    }
-  else
-    {
-      reportError(2);
-    }
+  bool ok2 = bringUpIC(mReceiverIC);
+  if ( !ok2 )
+    reportError(2);
 
-  if ( mReceiverIC->isResponsive() && mTransceiverIC->isResponsive() )
+  bsp_refresh_wdt();
+
+  if ( ok1 && ok2 )
     mInitializing = false;
+}
+
+/**
+ * The radios did not come up at boot even after the retries (4.6.5). The
+ * caller keeps GNSS and CLI alive; a reboot is scheduled so a transient fault
+ * recovers without a power cycle (RFIC_BOOT_RECOVERY_MS after boot, once per boot).
+ */
+void RadioManager::scheduleBootRecovery()
+{
+  if ( mInitializing && mBootRecoveryAt == 0 )
+    mBootRecoveryAt = HAL_GetTick() + RFIC_BOOT_RECOVERY_MS;
 }
 
 void RadioManager::setXOTrimValue(uint8_t value)
 {
+  // Bit-clock interrupts use the radio SPI too; keep them out while we talk to U1/U2.
+  PrimaskGuard lock;
   if ( mTransceiverIC )
     mTransceiverIC->setXOTrimValue(value);
 
@@ -109,6 +144,8 @@ void RadioManager::stopTX()
 {
   if ( !mTransceiverIC )
     return;
+  if ( gRXTestIC == 1 )
+    return;       // U1 is tuned by rxtest (it cannot be transmitting)
 
   // Bit-clock interrupts use the radio SPI too; keep them out while we talk to U1.
   PrimaskGuard lock;
@@ -198,8 +235,24 @@ void RadioManager::applyPendingPALevel()
 
 void RadioManager::poll()
 {
+  serviceRFICHealth();
   serviceTXWatchdog();
   applyPendingPALevel();
+  RXTest::instance().poll();
+}
+
+/**
+ * Drop every queued (not yet assigned) TX packet. Used while rxtest runs.
+ */
+void RadioManager::flushTXQueue()
+{
+  TXPacket *packet = NULL;
+  while ( mTXQueue.pop(packet) )
+    {
+      if ( packet )
+        TXPacketPool::instance().deleteTXPacket(packet);
+      packet = NULL;
+    }
 }
 
 void txWdtCB()
@@ -214,6 +267,36 @@ void RadioManager::onTXWatchdog()
   if ( !mTransceiverIC->abortTransmission() )
     mTXWdtShutdown = true;
   mTXWdtCount = mTXWdtCount + 1;
+}
+
+/**
+ * Main context (4.6.3): a CTS timeout while running means an RF IC stopped
+ * answering. Before 4.6.3 the firmware spun forever in sendCmd() and the IWDG
+ * reset the board; now report $PAIERR,RFIC,<n> and reboot shortly after.
+ */
+void RadioManager::serviceRFICHealth()
+{
+  if ( mInitializing )
+    {
+      // Boot failure (4.6.5): reboot once after RFIC_BOOT_RECOVERY_MS
+      if ( mBootRecoveryAt != 0 && (int32_t)(HAL_GetTick() - mBootRecoveryAt) >= 0 )
+        bsp_reboot();
+      return;
+    }
+  if ( mRFICFailReported )
+    return;
+
+  int chip = 0;
+  if ( mTransceiverIC && mTransceiverIC->ctsFailed() )
+    chip = 1;
+  else if ( mReceiverIC && mReceiverIC->ctsFailed() )
+    chip = 2;
+  if ( chip == 0 )
+    return;
+
+  mRFICFailReported = true;
+  reportError(chip);
+  mRebootPending = true;
 }
 
 /**
@@ -236,7 +319,7 @@ void RadioManager::serviceTXWatchdog()
         }
     }
 
-  if ( mTXWdtShutdown )
+  if ( mTXWdtShutdown || mRebootPending )
     {
       if ( mRebootAt == 0 )
         mRebootAt = HAL_GetTick() + 500u;
@@ -272,7 +355,12 @@ void RadioManager::processEvent(const Event &e)
       mStartTime = mUTC;
     }
 
-  if ( !mTXQueue.empty() && mTransceiverIC->assignedTXPacket() == NULL )
+  if ( gTXInhibit )
+    {
+      // rxtest running (4.6.4): nothing is assigned or transmitted
+      flushTXQueue();
+    }
+  else if ( !mTXQueue.empty() && mTransceiverIC->assignedTXPacket() == NULL )
     {
       // There is no current TX operation pending, so we assign one
       TXPacket *packet = NULL;
@@ -317,6 +405,9 @@ void RadioManager::onBitClock(uint8_t ic)
   if ( mInitializing )
     return;
 
+  if ( ic == gRXTestIC )
+    return;       // chip tuned by rxtest: no AIS RX / TX processing
+
   if ( ic == 1 && mTransceiverIC )
     mTransceiverIC->onBitClock();
   else if ( mReceiverIC )
@@ -328,12 +419,20 @@ void RadioManager::timeSlotStarted(uint32_t slotNumber)
   if ( mInitializing )
     return;
 
-  mTransceiverIC->timeSlotStarted(slotNumber);
-  mReceiverIC->timeSlotStarted(slotNumber);
+  if ( gRXTestIC != 1 )
+    mTransceiverIC->timeSlotStarted(slotNumber);
+  if ( gRXTestIC != 2 )
+    mReceiverIC->timeSlotStarted(slotNumber);
 }
 
 void RadioManager::scheduleTransmission(TXPacket *packet)
 {
+  if ( gTXInhibit )
+    {
+      TXPacketPool::instance().deleteTXPacket(packet);    // rxtest running
+      return;
+    }
+
 #if REPORT_TX_SCHEDULING
   Event *e = EventPool::instance().newEvent(PROPR_NMEA_SENTENCE);
 #endif
@@ -369,6 +468,12 @@ void RadioManager::sendTestPacketNow(TXPacket *packet)
 
 void RadioManager::sendTestPacketNow(TXPacket *packet, uint32_t wdtMs, bool simulateUnresponsive)
 {
+  if ( gTXInhibit )
+    {
+      TXPacketPool::instance().deleteTXPacket(packet);    // rxtest running
+      return;
+    }
+
   if ( mTransceiverIC )
     {
       mTransceiverIC->setTXWatchdogTest(wdtMs, simulateUnresponsive);

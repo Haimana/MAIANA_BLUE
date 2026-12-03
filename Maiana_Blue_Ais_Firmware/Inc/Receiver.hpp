@@ -45,6 +45,7 @@ public:
 
   bool init();
   VHFChannel channel();
+  VHFChannel nextChannel() const { return mNextChannel; }
   virtual void startReceiving(VHFChannel channel, bool reconfigGPIOs);
   virtual void onBitClock();
   virtual void timeSlotStarted(uint32_t slot);

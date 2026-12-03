@@ -28,6 +28,7 @@
 
 // Define the global radio state variable
 volatile RadioState gRadioState = RADIO_RECEIVING;
+volatile bool gTXInhibit = false;
 
 
 Receiver::Receiver(GPIO_TypeDef *sdnPort, uint32_t sdnPin, GPIO_TypeDef *csPort, uint32_t csPin,

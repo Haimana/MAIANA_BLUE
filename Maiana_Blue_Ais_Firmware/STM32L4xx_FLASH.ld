@@ -62,7 +62,8 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 39K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 256K
+/* STM32L432KB: 128 KB flash. Do not link above 0x0801FFFF (untested pages). */
+FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 128K
 }
 
 /* Define output sections */

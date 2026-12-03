@@ -58,6 +58,7 @@ public:
   static void paDefaults(uint16_t partNumber, pa_params &pwr);
   bool applyPALevel(uint8_t level);
   bool abortTransmission();
+  void dropPendingTXPacket();
   void setTXWatchdogTest(uint32_t ms, bool simulateUnresponsive);
   static uint8_t digPwrSeqConfig(uint8_t level);
 

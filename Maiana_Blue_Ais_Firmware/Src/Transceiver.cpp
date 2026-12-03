@@ -167,6 +167,8 @@ void Transceiver::processEvent(const Event &e)
 
 void Transceiver::transmitCW(VHFChannel channel)
 {
+  if ( gTXInhibit )
+    return;
   startReceiving(channel, false);
   configureGPIOsForTX();
 
@@ -322,6 +324,13 @@ void Transceiver::onBitClock()
       if ( !mTXPacket )
         return;
 
+      if ( gTXInhibit )
+        {
+          // rxtest running (4.6.4): never transmit, drop whatever was assigned
+          TXPacketPool::instance().deleteTXPacket(mTXPacket);
+          mTXPacket = NULL;
+          return;
+        }
 
       if ( mTXPacket->isTestPacket() )
         {
@@ -418,6 +427,9 @@ void Transceiver::timeSlotStarted(uint32_t slot)
 
 void Transceiver::startTransmitting()
 {
+  if ( gTXInhibit )
+    return;     // last line of defence, callers drop the packet
+
   // Configure the RFIC GPIOs for transmission
   // Configure the pin for GPIO 1 as output
   // Set TX power level
@@ -496,6 +508,20 @@ bool Transceiver::abortTransmission()
   gRadioState = RADIO_RECEIVING;
   __DSB();
   return responsive;
+}
+
+/**
+ * Main context with interrupts masked, while receiving: discard an assigned
+ * (not yet started) TX packet. Used when rxtest starts.
+ */
+void Transceiver::dropPendingTXPacket()
+{
+  if ( gRadioState != RADIO_RECEIVING || !mTXPacket )
+    return;
+  TXPacketPool::instance().deleteTXPacket(mTXPacket);
+  mTXPacket = NULL;
+  mTXWdtTestMs = 0;
+  mTXWdtTestHard = false;
 }
 
 void Transceiver::startReceiving(VHFChannel channel, bool reconfigGPIOs)

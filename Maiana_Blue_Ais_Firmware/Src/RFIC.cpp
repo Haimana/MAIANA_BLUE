@@ -49,13 +49,21 @@ RFIC::RFIC(GPIO_TypeDef *sdnPort,
 
   mChipID = chipID;
 
-  if ( !isInitialized() )
-    {
-      mPORSuccess = powerOnReset();
-    }
-  else
-    mPORSuccess = true;
+  // 4.6.5: always a full power-on reset (SDN pulse), never trust the state a
+  // chip was left in by the previous run (soft reboot keeps the IC powered).
+  recover();
+}
 
+/**
+ * Full power-on reset and clean CTS bookkeeping. Used by the constructor and
+ * by RadioManager::init() to retry a chip that did not come up.
+ */
+bool RFIC::recover()
+{
+  mCTSFailed = false;
+  mCTSPending = false;
+  mPORSuccess = powerOnReset();
+  return mPORSuccess;
 }
 
 RFIC::~RFIC()
@@ -77,12 +85,32 @@ bool RFIC::isResponsive()
   return mPORSuccess;
 }
 
+/**
+ * Bounded CTS wait (4.6.3). Reads the reply into result on success.
+ * On timeout the IC is flagged as failed (see ctsFailed()).
+ */
+bool RFIC::waitCTS(void *result, uint8_t resultLen)
+{
+  for ( uint32_t i = 0; i < RFIC_CTS_MAX_POLLS; ++i )
+    {
+      if ( readSPIResponse(result, resultLen) )
+        return true;
+    }
+
+  mCTSTimeouts = mCTSTimeouts + 1;
+  mCTSFailed = true;
+  return false;
+}
+
 bool RFIC::sendCmd(uint8_t cmd, void* params, uint8_t paramLen, void* result, uint8_t resultLen)
 {
+  if ( mCTSFailed )
+    return false;
+
   if ( mCTSPending )
     {
-      while ( readSPIResponse(NULL, 0) == false)
-        ;
+      if ( !waitCTS(NULL, 0) )
+        return false;
       mCTSPending = false;
     }
 
@@ -103,8 +131,8 @@ bool RFIC::sendCmd(uint8_t cmd, void* params, uint8_t paramLen, void* result, ui
   //bsp_signal_low();
 
   //bsp_signal_high();
-  while ( readSPIResponse(result, resultLen) == false)
-    ;
+  if ( !waitCTS(result, resultLen) )
+    return false;
 
   //bsp_signal_low();
   return true;
@@ -112,10 +140,13 @@ bool RFIC::sendCmd(uint8_t cmd, void* params, uint8_t paramLen, void* result, ui
 
 bool RFIC::sendCmdNoWait(uint8_t cmd, void* params, uint8_t paramLen)
 {
+  if ( mCTSFailed )
+    return false;
+
   if ( mCTSPending )
     {
-      while ( readSPIResponse(NULL, 0) == false)
-        ;
+      if ( !waitCTS(NULL, 0) )
+        return false;
       mCTSPending = false;
     }
 
@@ -182,6 +213,7 @@ bool RFIC::readSPIResponse(void *data, uint8_t length)
 void RFIC::configure()
 {
   PART_INFO_REPLY reply;
+  memset(&reply, 0, sizeof reply);
   sendCmd(PART_INFO, nullptr, 0, &reply, sizeof reply);
   mPartNumber = reply.PartNumberH << 8 | reply.PartNumberL;
 
@@ -203,7 +235,8 @@ void RFIC::configure()
     {                              // configuration array stops with 0
       uint8_t count = (*cfg++) - 1;           // 1st byte: number of bytes, incl. command
       uint8_t cmd = *cfg++;                   // 2nd byte: command
-      sendCmd(cmd, cfg, count, NULL, 0);      // send bytes to chip
+      if ( !sendCmd(cmd, cfg, count, NULL, 0) ) // send bytes to chip
+        return;                               // no CTS: chip failed, RadioManager reports it
       cfg += count;                           // point at next line
     }
 
@@ -239,7 +272,8 @@ bool RFIC::isInitialized()
 
   CHIP_STATUS_REPLY chip_status;
   memset(&chip_status, 0, sizeof chip_status);
-  sendCmd(GET_CHIP_STATUS, NULL, 0, &chip_status, sizeof chip_status);
+  if ( !sendCmd(GET_CHIP_STATUS, NULL, 0, &chip_status, sizeof chip_status) )
+    return false;     // no CTS: not usable as-is, go through powerOnReset()
   if ( chip_status.Current & 0x08 )
     {
       return false;
@@ -255,8 +289,8 @@ bool RFIC::powerOnReset()
   // Pull SDN high to shut down the IC
   HAL_GPIO_WritePin(mSDNP, mSDNPin, GPIO_PIN_SET);
 
-  // Wait at least 10 microseconds
-  HAL_Delay(1);
+  // Wait at least 10 microseconds (data sheet); HAL_Delay(5) is 5..6 ms
+  HAL_Delay(5);
 
   // Pull SDN low and poll the status of GPIO1
   HAL_GPIO_WritePin(mSDNP, mSDNPin, GPIO_PIN_RESET);
@@ -287,10 +321,48 @@ uint8_t RFIC::readRSSI()
     }
 }
 
+bool RFIC::getProperties(uint8_t group, uint8_t start, uint8_t count, uint8_t *out)
+{
+  if ( count == 0 || count > 16 )
+    return false;
+  GET_PROPERTY_REQUEST req;
+  req.Group = group;
+  req.NumProperties = count;
+  req.StartProperty = start;
+  return sendCmd(GET_PROPERTY, &req, sizeof req, out, count);
+}
+
+bool RFIC::setProperties(uint8_t group, uint8_t start, uint8_t count, const uint8_t *data)
+{
+  SET_PROPERTY_PARAMS p;
+  if ( count == 0 || count > sizeof p.Data )
+    return false;
+  p.Group = group;
+  p.NumProperties = count;
+  p.StartProperty = start;
+  memcpy(p.Data, data, count);
+  return sendCmd(SET_PROPERTY, &p, (uint8_t)(3 + count), NULL, 0);
+}
+
+bool RFIC::startRXChannel(uint8_t channel)
+{
+  // Through READY so the synthesizer is re-tuned (and the VCO recalibrated)
+  // from the FREQ_CONTROL base just written.
+  uint8_t state = 0x03;     // READY
+  if ( !sendCmd(CHANGE_STATE, &state, 1, NULL, 0) )
+    return false;
+
+  RX_OPTIONS options;
+  memset(&options, 0, sizeof options);
+  options.channel = channel;
+  return sendCmd(START_RX, &options, sizeof options, NULL, 0);
+}
+
 bool RFIC::checkStatus()
 {
   DEVICE_STATE s;
-  sendCmd(REQ_DEVICE_STATE, NULL, 0, &s, sizeof s);
+  if ( !sendCmd(REQ_DEVICE_STATE, NULL, 0, &s, sizeof s) )
+    return false;
   if ( s.state != 8 && s.state != 7 )
     return false;
   else

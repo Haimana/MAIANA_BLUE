@@ -41,6 +41,7 @@
 #include "CliParse.hpp"
 #include "GnssCmd.hpp"
 #include "AISChannels.h"
+#include "RXTest.hpp"
 #include <stm32l4xx_hal.h>
 #include <stdio.h>
 
@@ -80,6 +81,12 @@ static bool testPacketAllowed()
 {
   static bool fired = false;
   static uint32_t lastMs = 0;
+
+  if ( gTXInhibit )
+    {
+      DataTerminal::instance().write("ERROR: rxtest running, TX blocked\r\n");
+      return false;
+    }
 
   if ( RadioManager::instance().isTXBusy() )
     {
@@ -192,6 +199,9 @@ void CommandProcessor::processCommand(const char *buff)
       DataTerminal::instance().write("  heading <deg>                      - Set true heading for message 18 (0-360)\r\n");
       DataTerminal::instance().write("  heading off                         - Clear true heading (message 18 sends 511)\r\n");
       DataTerminal::instance().write("  heading?                            - Report true heading ($PAIHDG)\r\n");
+      DataTerminal::instance().write("  rxtest <hz> [s] [rx|tx]             - RX bench test: tune U2 (rx) or U1 (tx, RX only), RSSI as $PARXT; TX blocked\r\n");
+      DataTerminal::instance().write("  rxtest sweep <start> <stop> <step> <dwell_ms> [rx|tx] - Stepped RSSI sweep ($PARXS)\r\n");
+      DataTerminal::instance().write("  rxtest stop | rxtest?               - End the RX test (restores AIS RX) / status ($PARXI)\r\n");
       // DataTerminal::instance().write("  xotrim <value>                      - Set XO trim value\r\n");
       // DataTerminal::instance().write("  xotrim?                             - Report current XO trim value\r\n");
       // DataTerminal::instance().write("  pa_level <value>                    - Set PA level (0-63)\r\n");
@@ -449,7 +459,15 @@ void CommandProcessor::processCommand(const char *buff)
     }
   else if ( isExactly(s, "msg24") )
     {
-      TXScheduler::instance().queueMessage24(CH_87);
+      if ( gTXInhibit )
+        DataTerminal::instance().write("ERROR: rxtest running, TX blocked\r\n");
+      else
+        TXScheduler::instance().queueMessage24(CH_87);
+    }
+  else if ( s.compare(0, 6, "rxtest") == 0 )
+    {
+      // Bench RX test (4.6.4), never transmits; see RXTest.hpp
+      RXTest::instance().command(s.c_str() + 6);
     }
 #if OTP_DATA
   else if ( s.find("otp?") == 0 )

@@ -295,9 +295,19 @@ static void gnss_uart_pins_disable()
 
 extern "C"
 {
+  /*
+   * Fatal error / fault sink (HAL init failures, NMI incl. flash ECC double
+   * error, HardFault, MemManage, BusFault, UsageFault, C++ runtime traps).
+   * With a debugger attached: halt on BKPT so the state can be inspected.
+   * Without one, BKPT would escalate to a lockup (no watchdog yet at early
+   * boot, RF switch control left low), so reset the MCU cleanly instead.
+   */
   void Error_Handler(uint8_t i)
   {
-    asm("BKPT 0");
+    (void)i;
+    if ( CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk )
+      __asm volatile("BKPT 0");
+    NVIC_SystemReset();
   }
 }
 
@@ -1314,6 +1324,8 @@ void bsp_start_wdt()
 
 void bsp_refresh_wdt()
 {
+  if ( hiwdg.Instance == NULL )   // not started yet
+    return;
   HAL_IWDG_Refresh(&hiwdg);
 }
 
@@ -1414,6 +1426,7 @@ void bsp_rf_safe_shutdown()
 
   HAL_GPIO_WritePin(PA_BIAS_PORT, PA_BIAS_PIN, GPIO_PIN_RESET);   // Q1 gate bias off
   HAL_GPIO_WritePin(SDN1_PORT, SDN1_PIN, GPIO_PIN_SET);           // U1 (transceiver) shut down
+  HAL_GPIO_WritePin(SDN2_PORT, SDN2_PIN, GPIO_PIN_SET);           // U2 (receiver) shut down too (4.6.5)
 }
 
 void bsp_set_trx_clk_callback(irq_callback cb)

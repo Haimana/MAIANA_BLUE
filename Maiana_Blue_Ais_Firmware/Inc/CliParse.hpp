@@ -188,7 +188,8 @@ static const char *const kAllVerbs[] = {
     "dfu", "erase station", "factory reset",
     "tx test", "tx on", "tx off", "tx?", "stoptx", "reboot", "cli",
     "gps off", "gps on", "gnss?", "gnss ", "heading off", "heading?", "heading ",
-    "msg24", "otp?", "otp ", "xotrim ", "xotrim?", "pa_level ", "pa_level?"
+    "msg24", "otp?", "otp ", "xotrim ", "xotrim?", "pa_level ", "pa_level?",
+    "rxtest"
 };
 
 // Verbs that are read-only or idempotent: junk in front of them may be skipped.
